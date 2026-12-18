@@ -35,6 +35,32 @@ export interface FolderItem {
   created_at: string;
 }
 
+export interface PcFolderPreset {
+  label: string;
+  path: string;
+  already_indexed: boolean;
+}
+
+export interface IndexJob {
+  id: string;
+  label: string;
+  targets: { path: string; label: string }[];
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  total_files: number;
+  processed: number;
+  percent: number;
+  indexed: number;
+  skipped: number;
+  removed: number;
+  errors_count: number;
+  current_folder: string;
+  current_file: string;
+  error_message: string | null;
+  created_at: string;
+  finished_at: string | null;
+  elapsed_ms: number;
+}
+
 export interface SearchHit {
   document_id: string;
   chunk_id?: number | null;

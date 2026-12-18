@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "microsearch"
-version = "0.1.0"
+version = "0.2.0"
 description = "100% offline multimodal local file and screenshot search powered by ONNX CLIP embeddings and SQLite FTS5 hybrid RRF."
 requires-python = ">=3.11"
 readme = "README.md"

@@ -2,7 +2,9 @@ import type {
   DocumentDetail,
   FolderItem,
   HealthResponse,
+  IndexJob,
   Modality,
+  PcFolderPreset,
   SearchMode,
   SearchResponse,
 } from "./types";
@@ -28,6 +30,44 @@ export const api = {
   listFolders: async (): Promise<FolderItem[]> => {
     const res = await jsonFetch<{ folders: FolderItem[] }>("/api/folders");
     return res.folders;
+  },
+
+  pcFolderPresets: async (): Promise<PcFolderPreset[]> => {
+    const res = await jsonFetch<{ presets: PcFolderPreset[] }>("/api/presets/pc-folders");
+    return res.presets;
+  },
+
+  listJobs: async (): Promise<IndexJob[]> => {
+    const res = await jsonFetch<{ jobs: IndexJob[] }>("/api/index/jobs");
+    return res.jobs;
+  },
+
+  startIndexJob: async (
+    targets: { path: string; label?: string }[],
+    label?: string,
+    force = false
+  ): Promise<IndexJob> => {
+    const res = await jsonFetch<{ job: IndexJob }>("/api/index/jobs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targets, label: label || null, force }),
+    });
+    return res.job;
+  },
+
+  reindexAll: async (force = false): Promise<IndexJob> => {
+    const res = await jsonFetch<{ job: IndexJob }>(`/api/index/reindex-all?force=${force}`, {
+      method: "POST",
+    });
+    return res.job;
+  },
+
+  cancelJob: async (jobId: string): Promise<IndexJob> => {
+    const res = await jsonFetch<{ job: IndexJob }>(
+      `/api/index/jobs/${encodeURIComponent(jobId)}/cancel`,
+      { method: "POST" }
+    );
+    return res.job;
   },
 
   indexFolder: (path: string, label?: string, force = false) =>

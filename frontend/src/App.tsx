@@ -5,6 +5,7 @@ import {
   Copy,
   FileText,
   FolderPlus,
+  HardDrive,
   Image as ImageIcon,
   Layers,
   RefreshCw,
@@ -20,7 +21,9 @@ import type {
   DocumentDetail,
   FolderItem,
   HealthResponse,
+  IndexJob,
   Modality,
+  PcFolderPreset,
   SearchHit,
   SearchMode,
   SearchResponse,
@@ -48,6 +51,9 @@ function modalityIcon(modality: string) {
 export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [folders, setFolders] = useState<FolderItem[]>([]);
+  const [pcPresets, setPcPresets] = useState<PcFolderPreset[]>([]);
+  const [selectedPresets, setSelectedPresets] = useState<string[]>([]);
+  const [jobs, setJobs] = useState<IndexJob[]>([]);
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
 
   const [query, setQuery] = useState("");
@@ -71,9 +77,17 @@ export default function App() {
 
   const refreshMetadata = useCallback(async () => {
     try {
-      const [h, f] = await Promise.all([api.health(), api.listFolders()]);
+      const [h, f, p, j] = await Promise.all([
+        api.health(),
+        api.listFolders(),
+        api.pcFolderPresets(),
+        api.listJobs(),
+      ]);
       setHealth(h);
       setFolders(f);
+      setPcPresets(p);
+      setJobs(j);
+      setSelectedPresets((prev) => (prev.length > 0 ? prev : p.map((item) => item.path)));
     } catch (err) {
       setBanner({
         kind: "error",
@@ -94,6 +108,38 @@ export default function App() {
   useEffect(() => {
     void refreshMetadata();
   }, [refreshMetadata]);
+
+  const activeJob = jobs.find((j) => j.status === "queued" || j.status === "running") ?? null;
+  const activeJobId = activeJob?.id ?? null;
+
+  useEffect(() => {
+    if (!activeJobId) return;
+    const interval = window.setInterval(async () => {
+      try {
+        const [j, h] = await Promise.all([api.listJobs(), api.health()]);
+        setJobs(j);
+        setHealth(h);
+        const stillRunning = j.some((item) => item.status === "queued" || item.status === "running");
+        if (!stillRunning) {
+          const finished = j.find((item) => item.id === activeJobId);
+          if (finished) {
+            setBanner({
+              kind: finished.status === "failed" ? "error" : "info",
+              text:
+                finished.status === "failed"
+                  ? `Indexing failed: ${finished.error_message ?? "unknown error"}`
+                  : `${finished.label} (${finished.status}): +${finished.indexed} indexed, ${finished.skipped} unchanged, -${finished.removed} removed in ${(finished.elapsed_ms / 1000).toFixed(1)}s.`,
+            });
+          }
+          await refreshMetadata();
+          await refreshRecent();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 800);
+    return () => window.clearInterval(interval);
+  }, [activeJobId, refreshMetadata, refreshRecent]);
 
   useEffect(() => {
     if (!query.trim()) {
@@ -130,15 +176,13 @@ export default function App() {
     setIndexing(true);
     setBanner(null);
     try {
-      const res = await api.indexFolder(folderPath.trim(), folderLabel.trim() || undefined);
+      const job = await api.startIndexJob(
+        [{ path: folderPath.trim(), label: folderLabel.trim() || undefined }],
+        folderLabel.trim() || undefined
+      );
       setFolderPath("");
       setFolderLabel("");
-      setBanner({
-        kind: "info",
-        text: `Indexed ${res.indexed} new, skipped ${res.skipped} unchanged, removed ${res.removed} in ${res.elapsed_ms} ms.`,
-      });
-      await refreshMetadata();
-      await refreshRecent();
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
     } catch (err) {
       setBanner({
         kind: "error",
@@ -149,17 +193,69 @@ export default function App() {
     }
   }
 
-  async function handleReindex(folderId: string) {
+  async function handleIndexPcFolders() {
+    const chosen = pcPresets.filter((p) => selectedPresets.includes(p.path));
+    if (chosen.length === 0) return;
     setIndexing(true);
     setBanner(null);
     try {
-      const res = await api.reindexFolder(folderId, false);
+      const job = await api.startIndexJob(
+        chosen.map((c) => ({ path: c.path, label: c.label })),
+        `My PC (${chosen.map((c) => c.label).join(", ")})`
+      );
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+    } catch (err) {
       setBanner({
-        kind: "info",
-        text: `Re-indexed "${res.folder.label}": +${res.indexed} updated, ${res.skipped} unchanged, -${res.removed} removed (${res.elapsed_ms} ms).`,
+        kind: "error",
+        text: err instanceof Error ? err.message : "Failed to start PC indexing job.",
       });
-      await refreshMetadata();
-      await refreshRecent();
+    } finally {
+      setIndexing(false);
+    }
+  }
+
+  async function handleReindexAll() {
+    setIndexing(true);
+    setBanner(null);
+    try {
+      const job = await api.reindexAll(false);
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+    } catch (err) {
+      setBanner({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Re-index all failed.",
+      });
+    } finally {
+      setIndexing(false);
+    }
+  }
+
+  async function handleCancelJob(jobId: string) {
+    try {
+      const updated = await api.cancelJob(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+    } catch {
+      // ignore
+    }
+  }
+
+  function togglePreset(path: string) {
+    setSelectedPresets((prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path]
+    );
+  }
+
+  async function handleReindex(folderId: string) {
+    const folder = folders.find((f) => f.id === folderId);
+    if (!folder) return;
+    setIndexing(true);
+    setBanner(null);
+    try {
+      const job = await api.startIndexJob(
+        [{ path: folder.path, label: folder.label }],
+        `Re-index ${folder.label}`
+      );
+      setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
     } catch (err) {
       setBanner({
         kind: "error",
@@ -349,8 +445,41 @@ export default function App() {
           </div>
         </div>
 
+        {pcPresets.length > 0 && (
+          <div>
+            <h2 className="section-title">Index My PC Folders</h2>
+            <div className="preset-grid">
+              {pcPresets.map((p) => {
+                const selected = selectedPresets.includes(p.path);
+                return (
+                  <button
+                    key={p.path}
+                    type="button"
+                    className={`preset-chip ${selected ? "selected" : ""}`}
+                    onClick={() => togglePreset(p.path)}
+                    title={p.path}
+                  >
+                    {p.label}
+                    {p.already_indexed ? " ✓" : ""}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              className="btn primary"
+              style={{ width: "100%" }}
+              type="button"
+              disabled={indexing || Boolean(activeJob) || selectedPresets.length === 0}
+              onClick={() => void handleIndexPcFolders()}
+            >
+              <HardDrive size={15} />
+              Index Selected ({selectedPresets.length})
+            </button>
+          </div>
+        )}
+
         <div>
-          <h2 className="section-title">Index Local Folder</h2>
+          <h2 className="section-title">Index Custom Folder</h2>
           <form className="index-form" onSubmit={handleIndexFolder}>
             <input
               className="input"
@@ -364,9 +493,13 @@ export default function App() {
               value={folderLabel}
               onChange={(e) => setFolderLabel(e.target.value)}
             />
-            <button className="btn primary" type="submit" disabled={indexing || !folderPath.trim()}>
+            <button
+              className="btn"
+              type="submit"
+              disabled={indexing || Boolean(activeJob) || !folderPath.trim()}
+            >
               <FolderPlus size={15} />
-              {indexing ? "Indexing..." : "Index Folder"}
+              {indexing ? "Starting..." : "Index Folder"}
             </button>
           </form>
         </div>
@@ -401,7 +534,21 @@ export default function App() {
         </div>
 
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-          <h2 className="section-title">Indexed Sources ({folders.length})</h2>
+          <div className="status-row" style={{ marginBottom: 8 }}>
+            <h2 className="section-title" style={{ margin: 0 }}>
+              Indexed Sources ({folders.length})
+            </h2>
+            {folders.length > 0 && (
+              <button
+                className="btn icon-btn"
+                title="Re-index all watched folders"
+                disabled={indexing || Boolean(activeJob)}
+                onClick={() => void handleReindexAll()}
+              >
+                <RefreshCw size={13} />
+              </button>
+            )}
+          </div>
           <div className="folder-list">
             {folders.length === 0 ? (
               <div style={{ fontSize: "0.78rem", color: "var(--muted)" }}>
@@ -515,6 +662,36 @@ export default function App() {
             </div>
           </div>
         </div>
+
+        {activeJob && (
+          <div className="job-card">
+            <div className="job-head">
+              <strong>
+                Indexing {activeJob.label} — {activeJob.percent}%
+              </strong>
+              <button
+                className="btn danger"
+                style={{ padding: "4px 10px", fontSize: "0.76rem" }}
+                onClick={() => void handleCancelJob(activeJob.id)}
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${activeJob.percent}%` }} />
+            </div>
+            <div className="job-sub">
+              <span>
+                {activeJob.processed} / {activeJob.total_files || "?"} files · +{activeJob.indexed}{" "}
+                new · {activeJob.skipped} unchanged
+              </span>
+              <span>
+                {activeJob.current_folder}
+                {activeJob.current_file ? ` / ${activeJob.current_file}` : ""}
+              </span>
+            </div>
+          </div>
+        )}
 
         {banner && (
           <div className={`banner ${banner.kind}`}>

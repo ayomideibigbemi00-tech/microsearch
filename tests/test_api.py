@@ -84,3 +84,38 @@ def test_upload_and_reverse_image_search(client: TestClient, tmp_path: Path) -> 
     assert len(results) >= 1
     assert results[0]["document_id"] == doc["id"]
     assert results[0]["cosine_score"] > 0.4
+
+
+def test_background_index_job_and_pc_presets(client: TestClient, sample_corpus: Path) -> None:
+    import time
+
+    presets = client.get("/api/presets/pc-folders")
+    assert presets.status_code == 200
+    assert "presets" in presets.json()
+
+    start = client.post(
+        "/api/index/jobs",
+        json={"targets": [{"path": str(sample_corpus), "label": "BG Corpus"}]},
+    )
+    assert start.status_code == 202
+    job_id = start.json()["job"]["id"]
+
+    # Wait up to 5s for background job to finish
+    final_job = None
+    for _ in range(50):
+        poll = client.get(f"/api/index/jobs/{job_id}")
+        assert poll.status_code == 200
+        final_job = poll.json()["job"]
+        if final_job["status"] in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.1)
+
+    assert final_job is not None
+    assert final_job["status"] == "completed"
+    assert final_job["indexed"] == 4
+    assert final_job["percent"] == 100.0
+
+    # Re-index all runs cleanly in background
+    reall = client.post("/api/index/reindex-all")
+    assert reall.status_code == 202
+    assert reall.json()["job"]["id"] != job_id

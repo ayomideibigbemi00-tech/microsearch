@@ -21,6 +21,16 @@ DEFAULT_IGNORED_DIRS: tuple[str, ...] = (
     ".mypy_cache",
     ".next",
     ".cache",
+    "AppData",
+    "Windows",
+    "Program Files",
+    "Program Files (x86)",
+    "ProgramData",
+    "$Recycle.Bin",
+    "System Volume Information",
+    "OneDriveTemp",
+    "Recovery",
+    "PerfLogs",
 )
 
 

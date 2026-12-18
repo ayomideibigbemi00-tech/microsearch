@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from . import __version__
 from .config import Settings
 from .embedder import AutoMultimodalEmbedder
+from .jobs import IndexJobManager, detect_pc_folders
 from .service import MicroSearchService
 
 
@@ -23,7 +24,19 @@ class IndexFolderRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=2000)
     label: str | None = Field(default=None, max_length=120)
     force: bool = False
-    max_files: int = Field(default=2000, ge=1, le=20000)
+    max_files: int = Field(default=50000, ge=1, le=200000)
+
+
+class FolderTarget(BaseModel):
+    path: str = Field(..., min_length=1, max_length=2000)
+    label: str | None = Field(default=None, max_length=120)
+
+
+class StartIndexJobRequest(BaseModel):
+    targets: list[FolderTarget] = Field(..., min_length=1, max_length=20)
+    label: str | None = Field(default=None, max_length=120)
+    force: bool = False
+    max_files_per_folder: int = Field(default=50000, ge=1, le=200000)
 
 
 def create_app(
@@ -32,10 +45,12 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or Settings.from_env()
     svc = service or MicroSearchService(cfg)
+    jobs = IndexJobManager(svc)
 
     app = FastAPI(title="MicroSearch", version=__version__)
     app.state.settings = cfg
     app.state.service = svc
+    app.state.jobs = jobs
 
     app.add_middleware(
         CORSMiddleware,
@@ -68,6 +83,74 @@ def create_app(
     @app.get("/api/folders")
     async def list_folders() -> dict[str, Any]:
         return {"folders": svc.db.list_folders()}
+
+    @app.get("/api/presets/pc-folders")
+    async def pc_folder_presets() -> dict[str, Any]:
+        indexed_paths = {f["path"] for f in svc.db.list_folders()}
+        presets = []
+        for item in detect_pc_folders():
+            presets.append(
+                {
+                    "label": item["label"],
+                    "path": item["path"],
+                    "already_indexed": item["path"] in indexed_paths,
+                }
+            )
+        return {"presets": presets}
+
+    @app.get("/api/index/jobs")
+    async def list_index_jobs() -> dict[str, Any]:
+        return {"jobs": jobs.list_jobs()}
+
+    @app.post("/api/index/jobs", status_code=202)
+    async def start_index_job(req: StartIndexJobRequest) -> dict[str, Any]:
+        targets = [
+            {"path": t.path, "label": t.label or Path(t.path).name or t.path} for t in req.targets
+        ]
+        job_label = req.label or (
+            targets[0]["label"] if len(targets) == 1 else f"{len(targets)} PC Folders"
+        )
+        try:
+            job = jobs.start_job(
+                targets=targets,
+                label=job_label,
+                force=req.force,
+                max_files_per_folder=req.max_files_per_folder,
+            )
+            return {"job": job}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/index/reindex-all", status_code=202)
+    async def reindex_all_folders(force: bool = False) -> dict[str, Any]:
+        folders = svc.db.list_folders()
+        targets = [
+            {"path": f["path"], "label": f["label"]} for f in folders if Path(f["path"]).exists()
+        ]
+        if not targets:
+            raise HTTPException(status_code=400, detail="No indexed folders available to re-index.")
+        job = jobs.start_job(
+            targets=targets,
+            label=f"Re-index All ({len(targets)} folders)",
+            force=force,
+        )
+        return {"job": job}
+
+    @app.get("/api/index/jobs/{job_id}")
+    async def get_index_job(job_id: str) -> dict[str, Any]:
+        job = jobs.get_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {"job": job}
+
+    @app.post("/api/index/jobs/{job_id}/cancel")
+    async def cancel_index_job(job_id: str) -> dict[str, Any]:
+        job = jobs.cancel_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Job not found.")
+        return {"job": job}
 
     @app.post("/api/index/folder")
     async def index_folder(req: IndexFolderRequest) -> dict[str, Any]:

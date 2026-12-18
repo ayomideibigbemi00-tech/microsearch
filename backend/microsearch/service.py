@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -135,13 +137,41 @@ class MicroSearchService:
         )
         return {"status": "indexed", "document_id": stored_id, "path": str(resolved)}
 
+    def discover_supported_files(
+        self,
+        folder_path: str | Path,
+        *,
+        max_files: int = 50000,
+    ) -> list[Path]:
+        root = Path(folder_path).expanduser().resolve()
+        if not root.exists() or not root.is_dir():
+            raise FileNotFoundError(f"Directory does not exist: {root}")
+
+        ignored_lower = {d.lower() for d in self.settings.ignored_dirs}
+        discovered: list[Path] = []
+
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if d.lower() not in ignored_lower and not d.startswith(".")
+            ]
+            for name in filenames:
+                if len(discovered) >= max_files:
+                    return discovered
+                ext = Path(name).suffix.lower()
+                if ext in SUPPORTED_EXTS:
+                    discovered.append(Path(dirpath) / name)
+        return discovered
+
     def index_folder(
         self,
         folder_path: str | Path,
         *,
         label: str | None = None,
         force: bool = False,
-        max_files: int = 2000,
+        max_files: int = 50000,
+        pre_discovered: list[Path] | None = None,
+        on_progress: Callable[[Path, str], None] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         root = Path(folder_path).expanduser().resolve()
@@ -155,47 +185,48 @@ class MicroSearchService:
             label=folder_label,
         )
         folder_id = folder["id"]
-        ignored = set(self.settings.ignored_dirs)
         existing_map = self.db.list_folder_document_paths(folder_id)
+        files = (
+            pre_discovered
+            if pre_discovered is not None
+            else self.discover_supported_files(root, max_files=max_files)
+        )
         seen_paths: set[str] = set()
 
         indexed = 0
         skipped = 0
         errors: list[dict[str, str]] = []
-        scanned = 0
+        cancelled = False
 
-        for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = [d for d in dirnames if d not in ignored and not d.startswith(".")]
-            for name in filenames:
-                if scanned >= max_files:
-                    break
-                ext = Path(name).suffix.lower()
-                if ext not in SUPPORTED_EXTS:
-                    continue
-                scanned += 1
-                fpath = Path(dirpath) / name
-                resolved_str = str(fpath.resolve())
-                seen_paths.add(resolved_str)
-                try:
-                    res = self.index_single_file(fpath, folder_id=folder_id, force=force)
-                    if res["status"] == "indexed":
-                        indexed += 1
-                    else:
-                        skipped += 1
-                except Exception as exc:
-                    log.debug("Failed to index %s: %s", fpath, exc)
-                    errors.append({"path": resolved_str, "error": str(exc)})
-            if scanned >= max_files:
+        for fpath in files:
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
                 break
+            resolved_str = str(fpath.resolve())
+            seen_paths.add(resolved_str)
+            try:
+                res = self.index_single_file(fpath, folder_id=folder_id, force=force)
+                if res["status"] == "indexed":
+                    indexed += 1
+                else:
+                    skipped += 1
+                if on_progress:
+                    on_progress(fpath, res["status"])
+            except Exception as exc:
+                log.debug("Failed to index %s: %s", fpath, exc)
+                errors.append({"path": resolved_str, "error": str(exc)})
+                if on_progress:
+                    on_progress(fpath, "error")
 
-        # Prune deleted files from this folder
+        # Prune deleted files from this folder only when the full scan completed
         removed = 0
-        for old_path, meta in existing_map.items():
-            if old_path not in seen_paths:
-                deleted = self.db.delete_document(meta["id"])
-                if deleted:
-                    removed += 1
-                    self._cleanup_thumbnail(deleted.get("thumbnail_path"))
+        if not cancelled:
+            for old_path, meta in existing_map.items():
+                if old_path not in seen_paths:
+                    deleted = self.db.delete_document(meta["id"])
+                    if deleted:
+                        removed += 1
+                        self._cleanup_thumbnail(deleted.get("thumbnail_path"))
 
         self.db.update_folder_stats(folder_id)
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -205,6 +236,7 @@ class MicroSearchService:
             "indexed": indexed,
             "skipped": skipped,
             "removed": removed,
+            "cancelled": cancelled,
             "errors": errors[:20],
             "elapsed_ms": elapsed_ms,
         }
