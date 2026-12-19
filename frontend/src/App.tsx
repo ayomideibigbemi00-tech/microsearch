@@ -66,6 +66,7 @@ export default function App() {
 
   const [folderPath, setFolderPath] = useState("");
   const [folderLabel, setFolderLabel] = useState("");
+  const [useOcr, setUseOcr] = useState(true);
   const [indexing, setIndexing] = useState(false);
   const [dragActive, setDragActive] = useState(false);
 
@@ -178,7 +179,9 @@ export default function App() {
     try {
       const job = await api.startIndexJob(
         [{ path: folderPath.trim(), label: folderLabel.trim() || undefined }],
-        folderLabel.trim() || undefined
+        folderLabel.trim() || undefined,
+        false,
+        useOcr
       );
       setFolderPath("");
       setFolderLabel("");
@@ -201,7 +204,9 @@ export default function App() {
     try {
       const job = await api.startIndexJob(
         chosen.map((c) => ({ path: c.path, label: c.label })),
-        `My PC (${chosen.map((c) => c.label).join(", ")})`
+        `My PC (${chosen.map((c) => c.label).join(", ")})`,
+        false,
+        useOcr
       );
       setJobs((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
     } catch (err) {
@@ -465,6 +470,24 @@ export default function App() {
                 );
               })}
             </div>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 7,
+                fontSize: "0.76rem",
+                color: "var(--muted)",
+                marginBottom: 8,
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={useOcr}
+                onChange={(e) => setUseOcr(e.target.checked)}
+              />
+              Screenshot OCR (reads text inside images)
+            </label>
             <button
               className="btn primary"
               style={{ width: "100%" }}

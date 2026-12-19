@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .config import Settings
+from .config import DEFAULT_IGNORED_FILES, DEFAULT_IGNORED_SUFFIXES, Settings
 from .db import Database
 from .embedder import AutoMultimodalEmbedder, MultimodalEmbedder
 from .extractors import (
@@ -58,6 +58,7 @@ class MicroSearchService:
         *,
         folder_id: str | None = None,
         force: bool = False,
+        use_ocr: bool = True,
     ) -> dict[str, Any]:
         resolved = file_path.resolve()
         if not resolved.exists() or not resolved.is_file():
@@ -85,7 +86,7 @@ class MicroSearchService:
             chunk_size=self.settings.chunk_size,
             chunk_overlap=self.settings.chunk_overlap,
             thumbnail_size=self.settings.thumbnail_size,
-            ocr=self.ocr,
+            ocr=self.ocr if use_ocr else None,
         )
 
         chunk_payloads: list[dict[str, Any]] = []
@@ -148,6 +149,7 @@ class MicroSearchService:
             raise FileNotFoundError(f"Directory does not exist: {root}")
 
         ignored_lower = {d.lower() for d in self.settings.ignored_dirs}
+        ignored_files = {f.lower() for f in DEFAULT_IGNORED_FILES}
         discovered: list[Path] = []
 
         for dirpath, dirnames, filenames in os.walk(root):
@@ -157,6 +159,11 @@ class MicroSearchService:
             for name in filenames:
                 if len(discovered) >= max_files:
                     return discovered
+                low_name = name.lower()
+                if low_name in ignored_files or any(
+                    low_name.endswith(suf) for suf in DEFAULT_IGNORED_SUFFIXES
+                ):
+                    continue
                 ext = Path(name).suffix.lower()
                 if ext in SUPPORTED_EXTS:
                     discovered.append(Path(dirpath) / name)
@@ -168,6 +175,7 @@ class MicroSearchService:
         *,
         label: str | None = None,
         force: bool = False,
+        use_ocr: bool = True,
         max_files: int = 50000,
         pre_discovered: list[Path] | None = None,
         on_progress: Callable[[Path, str], None] | None = None,
@@ -205,7 +213,9 @@ class MicroSearchService:
             resolved_str = str(fpath.resolve())
             seen_paths.add(resolved_str)
             try:
-                res = self.index_single_file(fpath, folder_id=folder_id, force=force)
+                res = self.index_single_file(
+                    fpath, folder_id=folder_id, force=force, use_ocr=use_ocr
+                )
                 if res["status"] == "indexed":
                     indexed += 1
                 else:

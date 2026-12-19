@@ -12,15 +12,21 @@ DEFAULT_IGNORED_DIRS: tuple[str, ...] = (
     ".svn",
     ".venv",
     "venv",
+    "env",
     "__pycache__",
+    "site-packages",
     "node_modules",
     "dist",
     "build",
+    "target",
+    "coverage",
     ".pytest_cache",
     ".ruff_cache",
     ".mypy_cache",
     ".next",
     ".cache",
+    ".vscode",
+    ".idea",
     "AppData",
     "Windows",
     "Program Files",
@@ -31,6 +37,24 @@ DEFAULT_IGNORED_DIRS: tuple[str, ...] = (
     "OneDriveTemp",
     "Recovery",
     "PerfLogs",
+)
+
+DEFAULT_IGNORED_FILES: tuple[str, ...] = (
+    "package-lock.json",
+    "yarn.lock",
+    "pnpm-lock.yaml",
+    "poetry.lock",
+    "uv.lock",
+    "cargo.lock",
+    "composer.lock",
+    "gemfile.lock",
+)
+
+DEFAULT_IGNORED_SUFFIXES: tuple[str, ...] = (
+    ".min.js",
+    ".min.css",
+    ".map",
+    ".tsbuildinfo",
 )
 
 

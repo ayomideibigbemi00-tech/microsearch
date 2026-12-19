@@ -45,12 +45,13 @@ export const api = {
   startIndexJob: async (
     targets: { path: string; label?: string }[],
     label?: string,
-    force = false
+    force = false,
+    useOcr = true
   ): Promise<IndexJob> => {
     const res = await jsonFetch<{ job: IndexJob }>("/api/index/jobs", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ targets, label: label || null, force }),
+      body: JSON.stringify({ targets, label: label || null, force, use_ocr: useOcr }),
     });
     return res.job;
   },

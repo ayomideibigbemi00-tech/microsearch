@@ -207,6 +207,22 @@ def _filename_to_tokens(filename: str) -> str:
     return " ".join(words.split())
 
 
+DATA_PREVIEW_EXTS = {".csv", ".log", ".json"}
+DATA_PREVIEW_MAX_BYTES = 16 * 1024
+DATA_PREVIEW_MAX_CHUNKS = 6
+CODE_MAX_BYTES = 64 * 1024
+CODE_MAX_CHUNKS = 32
+NOTE_PDF_MAX_CHUNKS = 120
+
+
+def _read_text_bounded(path: Path, max_bytes: int | None = None) -> str:
+    if max_bytes is None:
+        return path.read_text(encoding="utf-8", errors="replace")
+    with path.open("rb") as f:
+        raw = f.read(max_bytes)
+    return raw.decode("utf-8", errors="replace")
+
+
 def extract_document(
     path: Path,
     *,
@@ -265,6 +281,8 @@ def extract_document(
         preview_parts: list[str] = []
 
         for page_num, page in enumerate(reader.pages, start=1):
+            if len(chunks) >= NOTE_PDF_MAX_CHUNKS:
+                break
             raw_text = (page.extract_text() or "").strip()
             if not raw_text:
                 continue
@@ -277,6 +295,8 @@ def extract_document(
                 prefix=f"Page {page_num} · ",
             ):
                 chunks.append(ExtractedChunk(locator=loc, content=content, modality="pdf"))
+                if len(chunks) >= NOTE_PDF_MAX_CHUNKS:
+                    break
 
         if not chunks:
             chunks.append(
@@ -300,8 +320,17 @@ def extract_document(
             None,
         )
 
-    # Note or Code
-    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    # Note or Code (cap huge CSV/log/JSON datasets to headers + top rows)
+    if ext in DATA_PREVIEW_EXTS:
+        raw_text = _read_text_bounded(path, DATA_PREVIEW_MAX_BYTES)
+        max_chunks = DATA_PREVIEW_MAX_CHUNKS
+    elif modality == "code":
+        raw_text = _read_text_bounded(path, CODE_MAX_BYTES)
+        max_chunks = CODE_MAX_CHUNKS
+    else:
+        raw_text = _read_text_bounded(path, 256 * 1024)
+        max_chunks = NOTE_PDF_MAX_CHUNKS
+
     # Extract markdown H1 as title if available
     if modality == "note":
         for line in raw_text.splitlines()[:10]:
@@ -314,7 +343,7 @@ def extract_document(
         raw_text,
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
-    )
+    )[:max_chunks]
     chunks = [
         ExtractedChunk(locator=loc, content=content, modality=modality)
         for loc, content in raw_chunks

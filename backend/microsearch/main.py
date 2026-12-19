@@ -36,6 +36,7 @@ class StartIndexJobRequest(BaseModel):
     targets: list[FolderTarget] = Field(..., min_length=1, max_length=20)
     label: str | None = Field(default=None, max_length=120)
     force: bool = False
+    use_ocr: bool = True
     max_files_per_folder: int = Field(default=50000, ge=1, le=200000)
 
 
@@ -115,6 +116,7 @@ def create_app(
                 targets=targets,
                 label=job_label,
                 force=req.force,
+                use_ocr=req.use_ocr,
                 max_files_per_folder=req.max_files_per_folder,
             )
             return {"job": job}

@@ -78,3 +78,24 @@ def test_multimodal_hybrid_search_matches_images_and_text(
     assert len(img_only["results"]) >= 1
     assert img_only["results"][0]["filename"] == "fastapi_error_screenshot.png"
     assert img_only["results"][0]["has_thumbnail"] is True
+
+
+def test_skips_lockfiles_and_caps_huge_csv_chunks(
+    service: MicroSearchService, tmp_path: Path
+) -> None:
+    folder = tmp_path / "noisy"
+    folder.mkdir()
+    (folder / "package-lock.json").write_text('{"lockfileVersion": 3}', encoding="utf-8")
+    (folder / "bundle.min.js").write_text("var x=1;", encoding="utf-8")
+    # 100 KB CSV should be capped to <= 6 chunks instead of 100+ chunks
+    csv_rows = ["name,role,salary"] + [f"User{i},Engineer,{50000 + i}" for i in range(4000)]
+    (folder / "Salaries.csv").write_text("\n".join(csv_rows), encoding="utf-8")
+
+    res = service.index_folder(folder)
+    assert res["indexed"] == 1
+    docs = service.db.list_documents()
+    assert len(docs) == 1
+    assert docs[0]["filename"] == "Salaries.csv"
+    detail = service.db.get_document(docs[0]["id"])
+    assert detail is not None
+    assert len(detail["chunks"]) <= 6

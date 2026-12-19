@@ -22,6 +22,7 @@ class IndexJob:
     label: str
     targets: list[dict[str, str]]
     force: bool = False
+    use_ocr: bool = True
     max_files_per_folder: int = 50000
     status: str = "queued"  # queued | running | completed | failed | cancelled
     total_files: int = 0
@@ -97,6 +98,7 @@ class IndexJobManager:
         targets: list[dict[str, str]],
         label: str,
         force: bool = False,
+        use_ocr: bool = True,
         max_files_per_folder: int = 50000,
     ) -> dict[str, Any]:
         clean_targets: list[dict[str, str]] = []
@@ -122,6 +124,7 @@ class IndexJobManager:
             label=label,
             targets=clean_targets,
             force=force,
+            use_ocr=use_ocr,
             max_files_per_folder=max_files_per_folder,
         )
         with self._lock:
@@ -208,6 +211,7 @@ class IndexJobManager:
                     target["path"],
                     label=target["label"],
                     force=job.force,
+                    use_ocr=job.use_ocr,
                     max_files=job.max_files_per_folder,
                     pre_discovered=files,
                     on_progress=_on_progress,
